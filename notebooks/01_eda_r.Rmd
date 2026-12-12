@@ -1,0 +1,470 @@
+---
+title: "KESENJANGAN PEMANFAATAN DIGITAL: Akses Internet, Belanja Daring, dan Keuangan Digital Rumah Tangga Indonesia"
+author: "Kelompok 04 - Manajemen dan Eksplorasi Data (STA2261)"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    theme: readable
+    highlight: tango
+  html_document:
+    toc: true
+    toc_float: true
+    theme: readable
+    highlight: tango
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 9,
+  fig.height = 4.6
+)
+```
+
+**Dataset:** `data_final/data_final.csv` (Susenas Maret 2024, 343.479 rumah tangga, 38 provinsi)  
+**Inti Tema:** Sebagian besar rumah tangga Indonesia sudah punya HP dan internet, tetapi baru memakainya untuk media sosial dan belum masuk ke belanja daring atau keuangan digital.
+
+---
+
+# 1. Data Understanding
+
+Cek ukuran data, estimasi populasi rumah tangga nasional (`fwt_rt`), tipe data, dan kelengkapan 16 kolom utama.
+
+```{r 1-data-understanding}
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+file_id <- "1-AC9oY66ViJMZ9y0sdWeRc-_2W7Ke6vv"
+path_data <- if (file.exists("../data/final/data_final.csv")) "../data/final/data_final.csv" else "data_final.csv"
+if (!file.exists(path_data)) {
+  options(timeout = 300)
+  url_drive <- paste0("https://drive.usercontent.google.com/download?id=", file_id, "&export=download&confirm=t")
+  download.file(url_drive, destfile = path_data, mode = "wb")
+}
+
+df_raw <- read_csv(path_data, show_col_types = FALSE)
+
+peubah_kunci <- c(
+  "household_id", "R101", "R102", "R105", "fwt_rt",
+  "n_art", "n_art_dewasa", "n_art_punya_hp", "n_art_pakai_hp",
+  "n_art_internet", "prop_internet",
+  "rt_punya_hp", "rt_ada_internet", "rt_medsos", "rt_ecommerce", "rt_fintech"
+)
+
+cat("Dimensi data         :", nrow(df_raw), "baris x", ncol(df_raw), "kolom\n")
+cat("Estimasi populasi RT :", format(round(sum(df_raw$fwt_rt)), big.mark = ","), "rumah tangga\n")
+
+profil <- data.frame(
+  Peubah = peubah_kunci,
+  Tipe = sapply(df_raw[peubah_kunci], class),
+  Null = sapply(df_raw[peubah_kunci], function(x) sum(is.na(x))),
+  Unik = sapply(df_raw[peubah_kunci], function(x) length(unique(x)))
+)
+knitr::kable(profil, row.names = FALSE, caption = "Profil 16 Peubah Kunci")
+```
+
+---
+
+# 2. Preprocessing
+
+Memberi label Perkotaan/Perdesaan (`R105`), nama 38 provinsi (`R101`), penanda berbagi HP (`ada_sharing`), segmen **Tangga Adopsi Digital**, dan agregat 38 provinsi tertimbang `fwt_rt`.
+
+```{r 2-preprocessing}
+prov_names <- c(
+  "11" = "Aceh", "12" = "Sumatera Utara", "13" = "Sumatera Barat", "14" = "Riau",
+  "15" = "Jambi", "16" = "Sumatera Selatan", "17" = "Bengkulu", "18" = "Lampung",
+  "19" = "Kep. Bangka Belitung", "21" = "Kep. Riau", "31" = "DKI Jakarta",
+  "32" = "Jawa Barat", "33" = "Jawa Tengah", "34" = "DI Yogyakarta", "35" = "Jawa Timur",
+  "36" = "Banten", "51" = "Bali", "52" = "Nusa Tenggara Barat", "53" = "Nusa Tenggara Timur",
+  "61" = "Kalimantan Barat", "62" = "Kalimantan Tengah", "63" = "Kalimantan Selatan",
+  "64" = "Kalimantan Timur", "65" = "Kalimantan Utara", "71" = "Sulawesi Utara",
+  "72" = "Sulawesi Tengah", "73" = "Sulawesi Selatan", "74" = "Sulawesi Tenggara",
+  "75" = "Gorontalo", "76" = "Sulawesi Barat", "81" = "Maluku", "82" = "Maluku Utara",
+  "91" = "Papua Barat", "92" = "Papua Barat Daya", "94" = "Papua",
+  "95" = "Papua Selatan", "96" = "Papua Tengah", "97" = "Papua Pegunungan"
+)
+
+df <- df_raw %>%
+  mutate(
+    tipe_daerah = if_else(as.character(R105) == "1", "Perkotaan", "Perdesaan"),
+    wilayah = if_else(R101 %in% c(31, 32, 33, 34, 35, 36, 51), "Jawa-Bali", "Luar Jawa-Bali"),
+    provinsi = prov_names[as.character(R101)],
+    ada_sharing = as.integer(n_art_pakai_hp > n_art_punya_hp),
+    tangga_digital = case_when(
+      rt_ecommerce == 1 | rt_fintech == 1 ~ "4. Ekonomi Digital",
+      rt_ada_internet == 1 & rt_medsos == 1 ~ "3. Internet + Medsos",
+      rt_ada_internet == 1 ~ "2. Internet Dasar",
+      rt_punya_hp == 1 ~ "1. HP Saja",
+      TRUE ~ "0. Offline"
+    )
+  )
+
+prov_df <- df %>%
+  group_by(R101, wilayah) %>%
+  summarise(
+    rt_punya_hp = weighted.mean(rt_punya_hp, fwt_rt) * 100,
+    rt_ada_internet = weighted.mean(rt_ada_internet, fwt_rt) * 100,
+    rt_medsos = weighted.mean(rt_medsos, fwt_rt) * 100,
+    rt_ecommerce = weighted.mean(rt_ecommerce, fwt_rt) * 100,
+    rt_fintech = weighted.mean(rt_fintech, fwt_rt) * 100,
+    .groups = "drop"
+  ) %>%
+  mutate(provinsi = prov_names[as.character(R101)])
+
+ind_biner <- c("rt_punya_hp", "rt_ada_internet", "rt_medsos", "rt_ecommerce", "rt_fintech")
+label_ind <- c("Punya HP", "Akses Internet", "Media Sosial", "E-Commerce", "Fintech")
+stopifnot(nrow(prov_df) == 38)
+```
+
+---
+
+# 3. Exploratory Data Analysis (EDA)
+
+### Pertanyaan 1 : Seberapa jauh jarak antara akses dasar dan pemanfaatan ekonomi digital secara nasional?
+
+```{r q1}
+q1_df <- data.frame(
+  Indikator = factor(label_ind, levels = rev(label_ind)),
+  Tak_Terboboti = sapply(ind_biner, function(c) round(mean(df[[c]]) * 100, 2)),
+  Terboboti_Nasional = sapply(ind_biner, function(c) round(weighted.mean(df[[c]], df$fwt_rt) * 100, 2))
+)
+knitr::kable(q1_df, row.names = FALSE)
+
+q1_long <- q1_df %>%
+  pivot_longer(cols = c(Tak_Terboboti, Terboboti_Nasional), names_to = "Jenis", values_to = "Persen")
+
+ggplot(q1_long, aes(x = Indikator, y = Persen, fill = Jenis)) +
+  geom_col(position = "dodge", width = 0.7) +
+  coord_flip() +
+  scale_fill_manual(values = c("Tak_Terboboti" = "#94a3b8", "Terboboti_Nasional" = "#1e3a8a"),
+                    labels = c("Tanpa Bobot (Sampel)", "Terboboti Nasional (fwt_rt)")) +
+  labs(title = "Perbandingan Akses Dasar vs Pemanfaatan Ekonomi Digital",
+       x = NULL, y = "Persentase Rumah Tangga (%)", fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+**Insight :** Grafik menunjukkan jurang tajam antara tiga indikator atas dan dua indikator bawah: punya HP dan internet tidak otomatis membuat rumah tangga berbelanja daring atau memakai layanan keuangan digital.
+
+**Pembahasan dan Rujukan :** Perbedaan batang berboboti (`fwt_rt`) dan tanpa bobot menegaskan bobot survei wajib dipakai. Rendahnya transaksi digital ini menguatkan **Setyanti et al. (2025)** (adopsi *fintech* 2022 baru 5,48%), padahal **Chabsah & Falianty (2026)** menekankan transaksi nontunai membantu efisiensi biaya dan mendorong konsumsi.
+
+---
+
+### Pertanyaan 2 : Pada tahap apa sebagian besar rumah tangga Indonesia berhenti dalam tangga adopsi digital?
+
+```{r q2}
+q2_df <- df %>%
+  group_by(tangga_digital) %>%
+  summarise(
+    Nasional = sum(fwt_rt) / sum(df$fwt_rt) * 100,
+    Perkotaan = sum(fwt_rt[R105 == 1]) / sum(df$fwt_rt[df$R105 == 1]) * 100,
+    Perdesaan = sum(fwt_rt[R105 == 2]) / sum(df$fwt_rt[df$R105 == 2]) * 100,
+    .groups = "drop"
+  ) %>%
+  mutate(across(where(is.numeric), ~ round(., 2)))
+knitr::kable(q2_df)
+
+q2_long <- q2_df %>%
+  pivot_longer(cols = c(Nasional, Perkotaan, Perdesaan), names_to = "Wilayah", values_to = "Persen")
+
+ggplot(q2_long, aes(x = tangga_digital, y = Persen, fill = Wilayah)) +
+  geom_col(position = "dodge", width = 0.72) +
+  scale_fill_manual(values = c("Nasional" = "#475569", "Perkotaan" = "#b45309", "Perdesaan" = "#1e3a8a")) +
+  labs(title = "Tangga Adopsi Digital Rumah Tangga (Tertimbang)",
+       x = NULL, y = "Persentase Rumah Tangga (%)", fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+**Insight :** Tiang tertinggi berdiri di tahap **Internet + Medsos**, menandakan lebih dari separuh rumah tangga berhenti di hiburan dan komunikasi. Pada tahap **Ekonomi Digital**, porsi warga kota hampir dua kali lipat warga desa.
+
+**Pembahasan dan Rujukan :** Pengelompokan *Tangga Adopsi Digital* menunjukkan masalah utama bukan lagi status *offline*, melainkan bagaimana menaikkan pengguna medsos ke transaksi digital (**Setyanti et al., 2025**).
+
+---
+
+### Pertanyaan 3 : Indikator digital mana yang memiliki jurang paling lebar antara Perkotaan dan Perdesaan?
+
+```{r q3}
+q3_df <- data.frame(
+  Indikator = factor(label_ind, levels = rev(label_ind)),
+  Perkotaan = sapply(ind_biner, function(c) {
+    sub <- df %>% filter(R105 == 1); weighted.mean(sub[[c]], sub$fwt_rt) * 100
+  }),
+  Perdesaan = sapply(ind_biner, function(c) {
+    sub <- df %>% filter(R105 == 2); weighted.mean(sub[[c]], sub$fwt_rt) * 100
+  })
+) %>%
+  mutate(Selisih = Perkotaan - Perdesaan, across(where(is.numeric), ~ round(., 2)))
+knitr::kable(q3_df, row.names = FALSE)
+
+ggplot(q3_df, aes(y = Indikator)) +
+  geom_segment(aes(x = Perdesaan, xend = Perkotaan, yend = Indikator), color = "#94a3b8", linewidth = 1.6) +
+  geom_point(aes(x = Perdesaan, color = "Perdesaan"), size = 4) +
+  geom_point(aes(x = Perkotaan, color = "Perkotaan"), size = 4) +
+  geom_text(aes(x = (Perkotaan + Perdesaan) / 2, label = paste0("+", Selisih, " poin")), vjust = -0.9, size = 3.2) +
+  scale_color_manual(values = c("Perkotaan" = "#b45309", "Perdesaan" = "#1e3a8a")) +
+  xlim(0, 105) +
+  labs(title = "Jurang Perkotaan vs Perdesaan pada Lima Indikator Digital",
+       x = "Persentase Rumah Tangga (%)", y = NULL, color = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+**Insight :** Garis jarak terpendek ada di kepemilikan HP dan akses internet, sedangkan garis terpanjang ada di **E-Commerce** (rasio kota terhadap desa lebih dari 3 kali lipat). Artinya, hambatan warga desa kini bukan lagi sinyal, melainkan ekosistem belanja daring dan logistik.
+
+**Pembahasan dan Rujukan :** Kesenjangan kota-desa bergeser dari infrastruktur ke pemanfaatan ekonomi, selaras dengan **Rajagukguk et al. (2024)** tentang kuatnya pembeda wilayah desa-kota.
+
+---
+
+### Pertanyaan 4 : Apakah akses internet di dalam rumah tangga (`prop_internet`) merata atau terbelah?
+
+```{r q4}
+calc_skew <- function(x) mean(((x - mean(x)) / sd(x))^3)
+calc_kurt_excess <- function(x) mean(((x - mean(x)) / sd(x))^4) - 3
+
+cat(sprintf("Mean = %.3f | Weighted Mean = %.3f | Median = %.3f\n",
+            mean(df$prop_internet), weighted.mean(df$prop_internet, df$fwt_rt), median(df$prop_internet)))
+cat(sprintf("Skewness = %.3f | Excess Kurtosis = %.3f\n",
+            calc_skew(df$prop_internet), calc_kurt_excess(df$prop_internet)))
+print(table(cut(df$prop_internet, breaks = 4, include.lowest = TRUE)))
+
+p_hist <- ggplot(df, aes(x = prop_internet)) +
+  geom_histogram(bins = 19, fill = "#1e3a8a", color = "white", alpha = 0.92) +
+  geom_vline(aes(xintercept = mean(prop_internet)), color = "#b45309", linetype = "dashed", linewidth = 1) +
+  geom_vline(aes(xintercept = median(prop_internet)), color = "#0f766e", linewidth = 1) +
+  labs(title = "Sebaran Proporsi Anggota Keluarga Berinternet",
+       x = "Proporsi ART Berinternet (0 = Tidak Ada, 1 = Semua)", y = "Jumlah Rumah Tangga") +
+  theme_minimal()
+
+p_box <- ggplot(df, aes(x = tipe_daerah, y = prop_internet, fill = tipe_daerah)) +
+  geom_boxplot(alpha = 0.85, outlier.alpha = 0.2) +
+  scale_fill_manual(values = c("Perkotaan" = "#1e3a8a", "Perdesaan" = "#0f766e")) +
+  labs(title = "Boxplot prop_internet: Kota vs Desa", x = "Wilayah", y = "Proporsi ART Berinternet") +
+  theme_minimal() + theme(legend.position = "none")
+
+print(p_hist)
+print(p_box)
+```
+
+**Insight :** Histogram berbentuk huruf U (menumpuk di ujung `0` dan `1`), artinya rumah tangga cenderung ekstrem: semua anggotanya online atau tidak ada sama sekali. Pada boxplot, posisi median kota jauh di atas desa.
+
+**Pembahasan dan Rujukan :** Karena sebaran platikurtik dan tidak simetris (*excess kurtosis* `-1,134`), median dan IQR lebih tepat dipakai dibanding rataan biasa; diskretisasi *Equal Width* turut menegaskan dominasi selang teratas.
+
+---
+
+### Pertanyaan 5 : Seberapa luas praktik berbagi HP (*device sharing*) di dalam rumah tangga, dan apakah lebih tinggi di desa?
+
+```{r q5}
+q5_df <- bind_rows(
+  df %>% summarise(Wilayah = "Nasional",
+                   Pakai_HP = weighted.mean(n_art_pakai_hp, fwt_rt),
+                   Punya_HP = weighted.mean(n_art_punya_hp, fwt_rt),
+                   RT_Sharing_pct = weighted.mean(ada_sharing, fwt_rt) * 100),
+  df %>% group_by(Wilayah = tipe_daerah) %>% summarise(
+    Pakai_HP = weighted.mean(n_art_pakai_hp, fwt_rt),
+    Punya_HP = weighted.mean(n_art_punya_hp, fwt_rt),
+    RT_Sharing_pct = weighted.mean(ada_sharing, fwt_rt) * 100, .groups = "drop")
+) %>% mutate(across(where(is.numeric), ~ round(., 2)))
+knitr::kable(q5_df)
+
+ggplot(q5_df, aes(x = Wilayah, y = RT_Sharing_pct, fill = Wilayah)) +
+  geom_col(width = 0.5) +
+  geom_text(aes(label = paste0(RT_Sharing_pct, "%")), vjust = -0.5, fontface = "bold") +
+  scale_fill_manual(values = c("Nasional" = "#475569", "Perkotaan" = "#b45309", "Perdesaan" = "#1e3a8a")) +
+  ylim(0, 48) +
+  labs(title = "Persentase Rumah Tangga yang Pinjam-Pakai HP",
+       x = NULL, y = "Rumah Tangga Berbagi HP (%)") +
+  theme_minimal() + theme(legend.position = "none")
+```
+
+**Insight :** Pemakai HP selalu lebih banyak daripada pemilik HP fisik, dan praktik pinjam-pakai HP jauh lebih umum di perdesaan dibanding perkotaan. Akses tinggi di level rumah tangga ternyata masih menyembunyikan keterbatasan gawai pribadi di level individu.
+
+**Pembahasan dan Rujukan :** Berbagi gawai membatasi privasi akun *m-banking* maupun *e-commerce* pribadi, sejalan dengan **Rajagukguk et al. (2024)** mengenai peran faktor ekonomi dan wilayah desa-kota.
+
+---
+
+### Pertanyaan 6 : Berapa banyak rumah tangga berukuran ekstrem (pencilan) dan bagaimana pengaruhnya terhadap ukuran pemusatan?
+
+```{r q6}
+cek_outlier <- function(x, nama) {
+  q1 <- quantile(x, 0.25); q3 <- quantile(x, 0.75); iqr_v <- q3 - q1
+  low <- q1 - 1.5 * iqr_v; up <- q3 + 1.5 * iqr_v
+  n_out <- sum(x < low | x > up)
+  data.frame(Peubah = nama, Mean = round(mean(x), 2), Median = median(x),
+             Pagar_Bawah = as.numeric(low), Pagar_Atas = as.numeric(up),
+             Outlier = n_out, Persen = round(n_out / length(x) * 100, 2))
+}
+knitr::kable(bind_rows(cek_outlier(df$n_art, "n_art"), cek_outlier(df$n_art_internet, "n_art_internet")))
+
+ggplot(df, aes(x = n_art)) +
+  geom_histogram(binwidth = 1, fill = "#1e3a8a", color = "white", alpha = 0.9) +
+  geom_vline(xintercept = mean(df$n_art), color = "#b45309", linetype = "dashed", linewidth = 1) +
+  geom_vline(xintercept = median(df$n_art), color = "#0f766e", linewidth = 1) +
+  geom_vline(xintercept = 7.5, color = "#dc2626", linetype = "dotted", linewidth = 1) +
+  xlim(0.5, 15.5) +
+  labs(title = "Sebaran Ukuran Rumah Tangga (Menjulur Kanan, Batas Outlier > 7)",
+       x = "Jumlah Anggota Rumah Tangga (orang)", y = "Jumlah Rumah Tangga") +
+  theme_minimal()
+```
+
+**Insight :** Histogram berekor panjang ke kanan dengan titik-titik merah di luar pagar boxplot (>7 anggota). Segelintir keluarga besar inilah yang menarik nilai rata-rata menjauh ke atas median.
+
+**Pembahasan dan Rujukan :** Deteksi pagar dalam boxplot ($Q_3 + 1{,}5 \times \text{IQR}$) membuktikan sebaran menjulur kanan, sehingga analisis ukuran keluarga (**Rajagukguk et al., 2024**) perlu waspada terhadap bias pencilan.
+
+---
+
+### Pertanyaan 7 : Provinsi mana yang tertinggi dan terendah dalam ekonomi digital, dan apakah sebarannya normal?
+
+```{r q7}
+for (c_name in c("rt_ada_internet", "rt_ecommerce", "rt_fintech")) {
+  x <- prov_df[[c_name]]
+  cat(sprintf("%-16s | Skew = %+.3f | KS p = %.4f | Shapiro-Wilk p = %.4f\n",
+              c_name, calc_skew(x), ks.test(scale(x), "pnorm")$p.value, shapiro.test(x)$p.value))
+}
+
+tb <- bind_rows(
+  prov_df %>% arrange(desc(rt_ecommerce)) %>% head(5),
+  prov_df %>% arrange(desc(rt_ecommerce)) %>% tail(5)
+) %>% mutate(kelompok = if_else(rt_ecommerce < 10, "Terendah", "Tertinggi"))
+
+p_bar <- ggplot(tb, aes(x = reorder(provinsi, rt_ecommerce), y = rt_ecommerce, fill = kelompok)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = paste0(round(rt_ecommerce, 1), "%")), hjust = -0.15, size = 3.2) +
+  coord_flip() +
+  ylim(0, 54) +
+  scale_fill_manual(values = c("Tertinggi" = "#1e3a8a", "Terendah" = "#b45309")) +
+  labs(title = "5 Provinsi Tertinggi vs 5 Terendah (E-Commerce %)", x = NULL, y = "RT Pengguna E-Commerce (%)") +
+  theme_minimal() + theme(legend.position = "none")
+
+p_qq <- ggplot(prov_df, aes(sample = rt_ecommerce)) +
+  stat_qq(color = "#1e3a8a", size = 2.2) + stat_qq_line(color = "#b45309", linewidth = 1) +
+  labs(title = "QQ-Plot E-Commerce 38 Provinsi (Ekor Kanan Menjulang)",
+       x = "Kuantil Teoritis Normal", y = "Kuantil Data (%)") +
+  theme_minimal()
+
+print(p_bar)
+print(p_qq)
+```
+
+**Insight :** Jurang antarprovinsi sangat ekstrem (Jakarta vs Papua Pegunungan terpaut lebih dari 200 kali lipat). Titik QQ-Plot yang melengkung jauh di pojok kanan atas membuktikan sebaran antarprovinsi tidak normal dan terkonsentrasi di segelintir provinsi maju.
+
+**Pembahasan dan Rujukan :** Uji Kolmogorov-Smirnov dan Shapiro-Wilk menolak normalitas, memperkuat **Wati et al. (2024)** bahwa ketimpangan digital antarprovinsi tidak bisa ditangani dengan kebijakan seragam.
+
+---
+
+### Pertanyaan 8 : Apakah tambahan 1 anggota keluarga menaikkan jumlah pengguna internet dengan laju sama di Kota dan Desa?
+
+```{r q8}
+for (v in c("Perkotaan", "Perdesaan")) {
+  sub <- df %>% filter(tipe_daerah == v)
+  fit <- lm(n_art_internet ~ n_art, data = sub)
+  cat(sprintf("%-10s | r = %.4f | OLS: Y = %.3f + %.3f * X\n", v, cor(sub$n_art, sub$n_art_internet), coef(fit)[1], coef(fit)[2]))
+}
+
+# Sampel acak 2.000 RT dipakai khusus untuk plot agar titik tidak menumpuk
+set.seed(42)
+df_sample <- df %>% sample_n(2000)
+ggplot(df_sample, aes(x = n_art, y = n_art_internet, color = tipe_daerah)) +
+  geom_jitter(width = 0.25, height = 0.25, alpha = 0.3) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 1.2) +
+  scale_color_manual(values = c("Perkotaan" = "#b45309", "Perdesaan" = "#1e3a8a")) +
+  labs(title = "Plot Tebaran Bertanda: Ukuran Keluarga vs Pengguna Internet",
+       x = "Jumlah Anggota Rumah Tangga", y = "Jumlah Anggota Berinternet", color = "Wilayah") +
+  theme_minimal()
+```
+
+**Insight :** Garis tren Perkotaan menanjak jauh lebih curam dibanding Perdesaan. Artinya, setiap tambahan anggota keluarga di kota jauh lebih mungkin ikut mengakses internet dibanding di desa.
+
+**Pembahasan dan Rujukan :** Plot tebaran bertanda mengungkap perbedaan laju adopsi antarwilayah yang tertutup jika data digabung, selaras dengan **Rajagukguk et al. (2024)**.
+
+---
+
+### Pertanyaan 9 : Apakah tingginya akses internet provinsi otomatis diikuti kenaikan *e-commerce* secara lurus, dan seberapa besar OLS terdistorsi pencilan?
+
+```{r q9}
+fit_ols_p <- lm(rt_ecommerce ~ rt_ada_internet, data = prov_df)
+fit_tuk_p <- line(prov_df$rt_ada_internet, prov_df$rt_ecommerce)
+
+cat(sprintf("Skala Asli | r = %.4f (R^2 = %.2f%%)\n", cor(prov_df$rt_ada_internet, prov_df$rt_ecommerce), summary(fit_ols_p)$r.squared * 100))
+cat(sprintf("  OLS        : Y = %.4f + %.4f * X\n", coef(fit_ols_p)[1], coef(fit_ols_p)[2]))
+cat(sprintf("  Tukey Line : Y = %.4f + %.4f * X\n", coef(fit_tuk_p)[1], coef(fit_tuk_p)[2]))
+
+ggplot(prov_df, aes(x = rt_ada_internet, y = rt_ecommerce, color = wilayah)) +
+  geom_point(size = 3, alpha = 0.88) +
+  geom_abline(intercept = coef(fit_ols_p)[1], slope = coef(fit_ols_p)[2], color = "#334155", linewidth = 1) +
+  geom_abline(intercept = coef(fit_tuk_p)[1], slope = coef(fit_tuk_p)[2], color = "#0f766e", linetype = "dashed", linewidth = 1) +
+  geom_text(data = prov_df %>% filter(R101 %in% c(31, 21, 97)), aes(label = provinsi), vjust = -0.7, size = 3, show.legend = FALSE) +
+  scale_color_manual(values = c("Jawa-Bali" = "#b45309", "Luar Jawa-Bali" = "#1e3a8a")) +
+  labs(title = "Hubungan Internet vs E-Commerce (38 Provinsi): OLS vs Garis Tukey",
+       subtitle = "Garis gelap = OLS; Garis hijau putus-putus = Garis Resisten Tukey",
+       x = "RT Akses Internet (%)", y = "RT E-Commerce (%)", color = "Wilayah") +
+  theme_minimal()
+```
+
+**Insight :** Garis OLS (hitam) tertarik menjadi terlalu landai oleh titik ekstrem Papua di kiri bawah, sedangkan Garis Resisten Tukey (hijau putus-putus) jauh lebih curam mengikuti gerombolan utama provinsi.
+
+**Pembahasan dan Rujukan :** Garis Resisten Median-Median Tukey lebih jujur saat ada titik ungkit ekstrem, mencerminkan tajamnya disparitas klaster provinsi pada **Wati et al. (2024)**.
+
+---
+
+### Pertanyaan 10 : Transformasi apa yang paling efektif melinierkan hubungan akses internet dan *e-commerce* antarprovinsi?
+
+```{r q10}
+uji_trans <- data.frame(
+  Transformasi = c("Asli (X vs Y)", "X vs sqrt(Y)", "X vs log(Y)", "X^2 vs log(Y)"),
+  r = c(
+    cor(prov_df$rt_ada_internet, prov_df$rt_ecommerce),
+    cor(prov_df$rt_ada_internet, sqrt(prov_df$rt_ecommerce)),
+    cor(prov_df$rt_ada_internet, log(prov_df$rt_ecommerce)),
+    cor(prov_df$rt_ada_internet^2, log(prov_df$rt_ecommerce))
+  )
+) %>% mutate(R_squared_pct = round(r^2 * 100, 2), r = round(r, 4))
+knitr::kable(uji_trans)
+
+ggplot(prov_df, aes(x = rt_ada_internet, y = log(rt_ecommerce), color = wilayah)) +
+  geom_point(size = 3, alpha = 0.88) +
+  geom_smooth(method = "lm", se = FALSE, color = "#334155", linewidth = 1) +
+  scale_color_manual(values = c("Jawa-Bali" = "#b45309", "Luar Jawa-Bali" = "#1e3a8a")) +
+  labs(title = "Setelah Transformasi Bulging Rule: Akses Internet vs log(E-Commerce)",
+       x = "RT Akses Internet (%)", y = "log(RT E-Commerce %)", color = "Wilayah") +
+  theme_minimal()
+```
+
+**Insight :** Setelah sumbu Y diubah ke skala logaritma (`log(Y)`), titik-titik yang tadinya melengkung kini berbaris mendekati garis lurus dengan lonjakan $R^2$ hampir 3 kali lipat. Artinya, belanja daring baru melesat cepat setelah penetrasi internet provinsi melewati ambang ~85%.
+
+**Pembahasan dan Rujukan :** Penurunan pangkat $Y$ sesuai aturan lengkungan Tukey (*Bulging Rule*) meluruskan pola eksponensial tersebut dan mendukung strategi bertahap berbasis kesiapan provinsi (**Wati et al., 2024**).
+
+---
+
+# 4. Penutup
+
+## Rangkuman Seluruh Insight (Pertanyaan 1 s.d. 10)
+1. **Q1:** Hampir semua rumah tangga sudah punya HP (92,9%) dan internet (89,8%), tetapi belanja daring (17,8%) dan keuangan digital (18,7%) masih sangat rendah.
+2. **Q2:** Separuh rumah tangga (**50,4%**) berhenti pada tahap media sosial; baru **31,1%** yang masuk ke ekonomi digital.
+3. **Q3:** Jurang Kota vs Desa paling lebar terjadi pada belanja daring (25,0% vs 7,4%, beda lebih dari 3 kali lipat), bukan lagi pada kepemilikan HP.
+4. **Q4:** Akses internet di dalam rumah tangga terbelah ekstrem (antara semua anggota online atau tidak ada sama sekali), dengan median kota jauh di atas desa.
+5. **Q5:** Lebih dari sepertiga keluarga (**35,1%**) masih berbagi HP, dan praktiknya lebih tinggi di desa (**40,1%**) dibanding kota (**31,6%**).
+6. **Q6:** Terdapat **4.940 keluarga besar** (>7 anggota) yang menjadi pencilan dan menarik angka rata-rata ke atas median.
+7. **Q7:** Sebaran 38 provinsi sangat timpang dan tidak normal, dari DKI Jakarta (46,5% *e-commerce*) sampai Papua Pegunungan (0,2%).
+8. **Q8:** Tambahan 1 anggota keluarga diikuti penambahan pengguna internet lebih cepat di kota (`0,78`) daripada di desa (`0,58`).
+9. **Q9:** Garis regresi OLS biasa terlalu landai karena tertarik provinsi ekstrem di Papua; Garis Resisten Tukey menangkap tren mayoritas provinsi jauh lebih akurat.
+10. **Q10:** Transformasi `log(Y)` menaikkan $R^2$ ke 72,8%, menandakan belanja daring baru melesat setelah penetrasi internet provinsi melewati ambang ~85%.
+
+## Kesimpulan
+Kesenjangan digital rumah tangga Indonesia saat ini tidak lagi didominasi persoalan tidak adanya sinyal atau perangkat, melainkan **kesenjangan pemanfaatan digital**. Mayoritas keluarga sudah terhubung internet namun berhenti di penggunaan media sosial, sementara pemanfaatan untuk belanja daring dan keuangan digital masih rendah serta terkonsentrasi di perkotaan dan beberapa provinsi maju.
+
+## Rekomendasi Prioritas Kebijakan
+1. **Prioritas Infrastruktur Dasar di Daerah Tertinggal:** Fokuskan perluasan jaringan dan perangkat pada ~10,2% rumah tangga yang belum berinternet, terutama provinsi pencilan bawah seperti Papua Pegunungan dan Papua Tengah (**Wati et al., 2024**).
+2. **Prioritas Literasi & Ekosistem Transaksi Digital:** Bagi **50,4%** rumah tangga yang sudah aktif di media sosial (khususnya perdesaan), arahkan program ke edukasi keamanan transaksi digital, perluasan pembayaran nontunai, dan penguatan logistik desa (**Setyanti et al., 2025**; **Chabsah & Falianty, 2026**; **Rajagukguk et al., 2024**).
+
+*Catatan metodologis:* Karena analisis bersifat eksploratif-deskriptif, rekomendasi di atas berfungsi sebagai pemetaan prioritas awal (*targeting*) dan perlu diperkuat dengan pemodelan inferensia atau evaluasi dampak di studi lanjutan.
+
+## Daftar Pustaka (`referensi/`)
+1. Chabsah, I. R., & Falianty, T. A. (2026). Cashless Payment System: The Effect of Card-Based Payment Instruments (APMK) and Electronic Money on Household Consumption in Indonesia. *Jurnal Dinamika Ekonomi Pembangunan*, 9(1), 73-90. https://doi.org/10.14710/jdep.9.1.73-90
+2. Rajagukguk, W., Adolf, B. H., & Medyawanti, P. (2024). Demographic and Socioeconomic Determinants Affecting Uses of the Internet in Indonesia. *Population and Economics*, 8(2), 82-96. https://doi.org/10.3897/popecon.8.e108914
+3. Setyanti, A. M., Khoiruddin, M. A., & Finuliyah, F. (2025). Rethinking Financial Inclusion in the Digital Age: Determinants of Fintech Adoption in Indonesian Households. *Neo Journal of Economy and Social Humanities (NEJESH)*, 4(2), 209-224. https://doi.org/10.56403/nejesh.v4i2.261
+4. Wati, D. A. R., Čaplánová, A., & Darmo, Ľ. (2024). Identification of Digital Divide across Indonesian Provinces: the Analysis of Key Factors. *Statistika: Statistics and Economy Journal*, 104(2), 185-202. https://doi.org/10.54694/stat.2024.3

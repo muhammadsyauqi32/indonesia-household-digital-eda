@@ -1,0 +1,269 @@
+---
+title: "Manajemen Data - Akses Teknologi Digital (Tahap R)"
+author:
+  - Kelompok 4
+  - Kristian Aga Yudistira Laru	M0401251097
+  - Muhammad Syauqi Ibrahim Kamil	M0401251083
+  - Muhammad Raihan Ramadhan	M0401251048
+  - Nur Aini Rahmawati	M0401251089
+  - Fatih Izyan Ghaisani	M0401251019
+  - Syifa Putri Chairani	M0401251040
+format:
+  html:
+    embed-resources: true
+    toc: true
+---
+
+# Impor dan Persiapan Dataset
+
+```{r}
+# Install package:
+# install.packages(c("googledrive", "foreign"))
+
+library(googledrive)
+library(foreign)
+library (dplyr)
+library(readr)
+
+drive_deauth()
+
+# ID File
+file_id <- "1tSePdWeqKkKD97kSYCpMvCTd0Aw6naE3" # Ganti dengan ID file .dbf yang ingin dibaca
+
+# Temp File
+temp_file <- tempfile(fileext = ".dbf")
+
+# Download File
+drive_download(as_id(file_id), path = temp_file, overwrite = TRUE)
+
+# Baca file ke dataframe data_ind
+data_ind <- read.dbf(temp_file, as.is = TRUE)
+
+# Cek beberapa baris pertama
+head(data_ind)
+
+```
+
+# Eksplorasi dan Pembersihan Data
+
+```{r}
+data_ind
+```
+
+```{r}
+# jumlah baris dan kolom
+dim(data_ind)      ## Unit Observasi: satu baris = satu anggota rumah tangga (ART / individu).
+```
+
+```{r}
+# semua nama kolom
+names(data_ind)
+```
+
+```{r}
+# Menyimpan nama semua kolom pilihan yang berkaitan dengan tema (identitas, wilayah, umur, hp dan internet, kolom dummy)
+## Kolom dummy = pertanyaan pilihan ganda yang dipecah menjadi satu kolom per pilihan
+kolom_dummy <- c("R807_A", "R807_B", "R807_C", "R807_X",       ## jenis perangkat yang digunakan
+                 paste0("R809_", LETTERS[1:5]),                ## media akses internet
+                 paste0("R810_", LETTERS[1:6]),                ## lokasi akses internet
+                 paste0("R811_", LETTERS[1:12]))               ## tujuan pakai internet
+
+kolom_pakai <- c("SSU", "WI1", "WI2", "R401",
+                 "R101", "R102", "R105", "R407",              ## provinsi, kabupaten/kota, tipe daerah, umur
+                 "R801", "R802", "R808", "R812",              ## pakai HP, punya HP, pernah internet, frekuensi internet
+                 "FWT",                                       ## penimbang survei
+                 kolom_dummy)
+
+# Cek kolom yang tidak ditemukan; hasil character(0) berarti semua kolom ada
+setdiff(kolom_pakai, names(data_ind))
+```
+
+```{r}
+ind <- select(data_ind, all_of(kolom_pakai))
+ind
+```
+
+```{r}
+dim(ind)
+glimpse(ind)
+head(ind)
+summary(ind[, c("R407", "R812")])
+```
+
+```{r}
+# Membuat ID rumah tangga dan ID individu
+
+## UNIT OBSERVASI: satu baris = satu anggota rumah tangga.
+## KEY: household_id mengenali satu rumah tangga (boleh berulang karena satu rumah tangga punya beberapa anggota
+## individual_id = household_id + R401 (nomor urut ART) mengenali satu individu dan HARUS unik.
+ind <- mutate(
+  ind,
+  household_id  = paste(R101, R102, R105, SSU, sep = "-"),           ## satu rumah tangga
+  individual_id = paste(R101, R102, R105, SSU, R401, sep = "-")
+)
+
+# Memeriksa household_id yang berulang
+sum(duplicated(ind$household_id))     ## Kalo banyak itu wajar karena satu rumah punya banyak anggota
+
+# Memeriksa individual_id
+sum(duplicated(ind$individual_id))    ## Harus 0
+
+# Menghitung jumlah rumah tangga unik dan jumlah individu
+n_distinct(ind$household_id)
+nrow(ind)
+```
+
+```{r}
+# Menghitung jumlah missing (NA) per kolom
+colSums(is.na(ind))
+```
+
+```{r}
+# Menghitung baris yang persis sama (exact duplicate)
+sum(duplicated(ind))           ## jika individual_id unik, hasilnya pasti 0
+```
+
+```{r}
+# Melihat kode apa saja yang dipakai di kolom Ya/Tidak
+unique(ind$R801)
+table(ind$R801, useNA = "ifany")
+table(ind$R802, useNA = "ifany")
+table(ind$R808, useNA = "ifany")
+```
+
+```{r}
+# Alasan Cleaning:
+## (1) Exact duplicate = [0] karena individual_id unik, sehingga distinct() tidak dijalankan
+##     supaya tidak membuang data yang sah.
+## (2) Teks kosong di kolom dummy diubah menjadi NA supaya satu aturan recoding berlaku seragam.
+## (3) Missing tidak dihapus: kosong pada kolom dummy berarti "tidak dipilih" (bukan kesalahan
+##     pencatatan), sehingga ditangani di recoding, bukan dibuang.
+
+ind_unique <- ind    # Karena hasil dari sum(duplicated(ind)) = 0
+
+# Membandingkan jumlah baris sebelum dan sesudah
+dim(ind)
+dim(ind_unique)
+```
+
+```{r}
+# Mengubah teks kosong di kolom dummy menjadi NA
+ind_clean <- mutate(
+  ind_unique,
+  across(all_of(kolom_dummy),
+         ~ if_else(trimws(as.character(.x)) == "", NA_character_, as.character(.x)))
+)
+```
+
+```{r}
+## Alasan Recoding:
+## (1) Kode asli 1 = Ya dan 5 = Tidak, tidak bisa dirata-ratakan langsung. Diubah ke 1/0 agar rata-rata
+##     kolom = proporsi (dipakai saat agregasi ke rumah tangga).
+## (2) Kode selain 1 dan 5 dibiarkan NA, tidak disamakan dengan "Tidak".
+## (3) Variabel asli (R801, R802, R808) dipertahankan; hasilnya disimpan di variabel baru (data lineage).
+```
+
+```{r}
+# Mengubah Ya/Tidak (1/5) menjadi 1/0
+# Kode 1 menjadi 1, kode 5 menjadi 0, selain itu NA (NA tidak disamakan dengan "Tidak")
+
+ind_biner <- mutate(
+  ind_clean,
+  pakai_hp        = if_else(as.numeric(R801) == 1, 1, if_else(as.numeric(R801) == 5, 0, NA_real_)),
+  punya_hp        = if_else(as.numeric(R802) == 1, 1, if_else(as.numeric(R802) == 5, 0, NA_real_)),
+  pernah_internet = if_else(as.numeric(R808) == 1, 1, if_else(as.numeric(R808) == 5, 0, NA_real_))
+)
+```
+
+```{r}
+# Mengubah semua kolom dummy menjadi 1/0
+# Kelompok kolom berdasarkan alur skip kuesioner
+kolom_alasan_nohp <- c("R807_A", "R807_B", "R807_C", "R807_X")
+kolom_internet    <- c(paste0("R809_", LETTERS[1:5]),
+                       paste0("R810_", LETTERS[1:6]),
+                       paste0("R811_", LETTERS[1:12]))
+
+# Mengubah semua kolom dummy menjadi 1/0
+ind_biner <- mutate(
+  ind_biner,
+  across(all_of(kolom_dummy),
+         ~ if_else(is.na(pernah_internet), NA_real_, if_else(is.na(.x), 0, 1)))
+)
+
+table(ind_biner$pakai_hp, useNA = "ifany")
+table(ind_biner$pernah_internet, useNA = "ifany")
+table(ind_biner$R811_D, useNA = "ifany")
+colSums(is.na(ind_biner[, c("pakai_hp", "punya_hp", "pernah_internet")]))
+```
+
+```{r}
+## Memastikan jumlah baris tidak berubah akibat recoding
+dim(ind_clean)
+dim(ind_biner)
+```
+
+# Agregasi Data
+
+```{r}
+## Alasan Agregasi ke Level Rumah Tangga
+## Analisis akhir kelompok ditargetkan pada tingkat rumah tangga. Oleh karena itu, data level individu diagregasikan menggunakan fungsi `summarise()` untuk menghasilkan indikator ringkasan, seperti jumlah total ART dewasa, jumlah ART yang memiliki HP, serta indikator biner kepemilikan akses internet rumah tangga.
+
+# Mengelompokkan data per rumah tangga dan menghitung ringkasan indikator digital
+data_intermediate <- ind_biner %>%
+  group_by(household_id) %>%
+  summarise(
+    # Informasi Administrasi & Bobot RT
+    R101             = first(R101),
+    R102             = first(R102),
+    R105             = first(R105),
+    SSU              = first(SSU),
+    fwt_rt           = first(FWT),
+
+    # Karakteristik Demografi RT
+    n_art            = n(),
+    n_art_dewasa     = sum(R407 >= 15, na.rm = TRUE),
+
+    # Indikator Akses & Teknologi Digital RT
+    n_art_pakai_hp   = sum(pakai_hp, na.rm = TRUE),
+    n_art_punya_hp   = sum(punya_hp, na.rm = TRUE),
+    rt_punya_hp      = if_else(any(punya_hp == 1), 1, 0),
+    n_art_internet   = sum(pernah_internet, na.rm = TRUE),
+    prop_internet    = round(mean(pernah_internet, na.rm = TRUE), 4),
+    rt_ada_internet  = if_else(any(pernah_internet == 1), 1, 0),
+
+    # Pemanfaatan Digital Tertentu (Medsos, E-Commerce, Fintech)
+    rt_medsos        = if_else(any(R811_D == 1), 1, 0),
+    rt_ecommerce     = if_else(any(R811_G == 1), 1, 0),
+    rt_fintech       = if_else(any(R811_H == 1), 1, 0),
+    .groups          = "drop"
+  )
+
+# Meninjau ukuran dan beberapa baris hasil agregasi
+dim(data_intermediate)
+head(data_intermediate)
+```
+
+# Validasi dan Ekspor Data
+
+```{r}
+# 1. Validasi keunikan key rumah tangga pada hasil agregasi (wajib 0)
+sum(duplicated(data_intermediate$household_id))
+
+# 2. Memeriksa missing values pada hasil agregasi
+colSums(is.na(data_intermediate))
+
+# 3. Validasi konsistensi nilai proporsi (harus berada di rentang 0 sampai 1)
+sum(data_intermediate$prop_internet < 0 | data_intermediate$prop_internet > 1)
+
+# 4. Ringkasan singkat indikator digital tingkat rumah tangga
+cat("Persentase RT memiliki HP   :", round(mean(data_intermediate$rt_punya_hp) * 100, 2), "%\n")
+cat("Persentase RT akses Internet:", round(mean(data_intermediate$rt_ada_internet) * 100, 2), "%\n")
+
+# 5. Ekspor ke folder data intermediate untuk dilanjutkan pada tahap Python
+if (!dir.exists("data intermediate")) {
+  dir.create("data intermediate", recursive = TRUE)
+}
+
+write_csv(data_intermediate, "data intermediate/data_intermediate.csv")
+cat("File data_intermediate.csv berhasil disimpan di folder 'data intermediate'!\n")
+```

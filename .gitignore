@@ -1,0 +1,21 @@
+# Course materials & licensed PDF references
+materi/
+referensi/
+
+# Large datasets (>100 MB, auto-downloaded from Google Drive in notebooks)
+data/final/*.csv
+data/intermediate/*.csv
+*.csv
+
+# Local artifacts & IDE/OS clutter
+DESIGN.md
+reports/archive/
+Rplots.pdf
+.Rhistory
+.RData
+.Rproj.user/
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
